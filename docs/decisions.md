@@ -148,6 +148,25 @@ A plain `sh <absolute path> …` call matches a prefix rule, so it skips both.
 - `tests/wait-script.sh` runs `wait.sh` against a fake `claude agents` and a fake transcript. It failed on the old script (`unknown option --next-turn`) and passes on the new one.
 - A live Haiku session ran `sleep 60` with `run_in_background` and ended its turn. In this run `claude agents` reported `working`/`busy` until the job's notification arrived and the session replied, then `done`/`idle`. So a plain `run_in_background` command didn't reproduce the reported `done`; that report is from the orchestrator, not reproduced here. `--next-turn`, started after the first reply, returned the second reply.
 
+## 17. Plain `wait.sh` settles a `working` session from its transcript
+
+**Decision:** in plain mode, a session whose `state` is `working` also counts as finished when two polls in a row find both of these:
+- `claude agents` reports `status` as anything but `busy`;
+- the transcript's latest user or assistant entry is an assistant entry with `stop_reason: "end_turn"`.
+
+The wait then exits 0 and prints that reply. The row it prints still says `working`.
+
+**Why:** `state` stayed `working` after a session's first turn, with no message sent to it; decision 9 had seen this only after a message. Plain `wait.sh` waited on `state` alone, so it ran to its 3600-second timeout while the reply sat in the transcript. Each condition has a reason:
+- **`status`:** the check decisions 9 and 16 already use.
+- **`stop_reason: "end_turn"`:** an assistant entry written mid-turn carries `tool_use`, so a session that reads idle between tool calls keeps the wait going. A turn that ends any other way leaves the wait as it was before: it runs to its timeout, and the idle notice (decision 7) is the signal.
+- **Two polls:** a guard for a resumed session listed before its new turn starts, when the earlier turn's reply is still the latest entry.
+
+**Evidence (2026-12-07, Claude Code 2.1.339):**
+- A session's first turn ended about 8 minutes after launch. `wait.sh --timeout 3600`, started at launch, timed out and printed the row `state: "working"`, `status: "idle"`. In that session's transcript every mid-turn assistant entry had `stop_reason: "tool_use"` and the last two had `end_turn`.
+- `tests/wait-script.sh` replays this with a fake `claude agents` and transcript. The case timed out on the old script and passes on the new one. It hasn't been run against a live session.
+
+**`--after-message` and a message read mid-turn (2026-12-08, Claude Code 2.1.339 and 2.1.340):** `wait.sh --after-message` exited 5 for a session that was inside a long tool call when the message was sent, though the message was delivered. A message read mid-turn is recorded in the transcript as a `queued_command` attachment (with `queue-operation` entries), not as a `user` entry, and the script counts only `user` entries. The script is unchanged; troubleshooting says to wait with `--next-turn`.
+
 ## Not verified
 
 These rest on observation elsewhere or on documentation, not on a test in this repo:
@@ -160,3 +179,4 @@ These rest on observation elsewhere or on documentation, not on a test in this r
 - The "permission-root relocation" prompt when a session calls EnterWorktree outside `.claude/worktrees/`.
 - The idle subscription expiring after 12 hours.
 - A session idle on its own background job showing `done`, and the idle notice firing at once for it (decision 16): reported by an orchestrator, 2026-10-30. A plain `run_in_background` command kept the session `busy` instead on 2.1.314.
+- A resumed session being listed as `working` and not `busy` before its new turn reaches the transcript, the case decision 17's two-poll rule guards against.
