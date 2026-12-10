@@ -14,7 +14,7 @@ A background session started in the target directory has none of these problems.
 
 - **No directory option:** `claude --bg` can't be told where to start, and the obvious ways to change directory either move the calling session or need a permission approval every time.
 - **A dropped prompt that looks fine:** a prompt starting with `-` is read as an option, and the session dies before it starts while the launch still prints "backgrounded".
-- **Waiting is unreliable:** the built-in idle notice misses a session stuck on a question. After a follow-up message, the session list can report a finished session as still working. A session that's idle until its own background job finishes gets an idle notice at once, for the turn that already ended.
+- **Waiting is unreliable:** the built-in idle notice misses a session stuck on a question. The session list can report a finished session as still working, after a follow-up message and sometimes after its first turn. A session that's idle until its own background job finishes gets an idle notice at once, for the turn that already ended.
 - **Garbled output:** `claude logs` mangles words and numbers.
 - **Repo setup:** worktree placement, trust, the background edit guard, permission modes and cleanup all need care.
 
@@ -80,7 +80,7 @@ The scripts need `sh`, `jq` and `awk`; the test also needs `timeout`.
 
 ## Testing a change
 
-Run `sh tests/wait-script.sh` (offline, about a minute) and `tests/permission-forms.sh`, then start a fresh headless session in default permission mode with a plain request. It should load the skill and run the scripts with no `permission_denials`:
+Run `sh tests/wait-script.sh` (offline, about three minutes) and `tests/permission-forms.sh`, then start a fresh headless session in default permission mode with a plain request. It should load the skill and run the scripts with no `permission_denials`:
 
 ```sh
 claude -p --permission-mode default --output-format json \

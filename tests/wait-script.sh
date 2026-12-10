@@ -4,7 +4,7 @@
 # a session's state and transcript while wait.sh polls. No sessions are started.
 #
 # Usage: sh tests/wait-script.sh
-# Takes about a minute: wait.sh polls every 5 seconds.
+# Takes about three minutes: wait.sh polls every 5 seconds.
 set -eu
 
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -29,10 +29,10 @@ set_agent() { # STATE STATUS
   printf '[{"id":"%s","sessionId":"%s","state":"%s","status":%s,"cwd":"/x","name":"t"}]\n' \
     "$id" "$sid" "$1" "$2" > "$work/agents.json"
 }
-entry() { # TYPE TEXT
+entry() { # TYPE TEXT [STOP_REASON]: an assistant entry's stop_reason is null unless given
   ts=$(date -u +%Y-%m-%dT%H:%M:%S.000Z)
   if [ "$1" = assistant ]; then
-    jq -cn --arg t "$2" --arg ts "$ts" '{type: "assistant", timestamp: $ts, message: {content: [{type: "text", text: $t}]}}'
+    jq -cn --arg t "$2" --arg ts "$ts" --arg sr "${3:-}" '{type: "assistant", timestamp: $ts, message: {stop_reason: (if $sr == "" then null else $sr end), content: [{type: "text", text: $t}]}}'
   else
     jq -cn --arg t "$2" --arg ts "$ts" '{type: "user", timestamp: $ts, message: {content: $t}}'
   fi >> "$transcript"
@@ -49,12 +49,16 @@ start_wait() {
   rm -f "$work/rc"
   { rc=0; sh "$script" "$@" > "$work/out" 2>&1 || rc=$?; echo "$rc" > "$work/rc"; } &
 }
-# Wait until wait.sh has polled claude agents at least N times, or it has exited.
+# Wait until wait.sh has polled claude agents at least N times, or it has exited. Then
+# give that poll a second to finish, so the caller's next change lands between polls:
+# a poll reads claude agents first and the transcript after, and a change made in
+# between shows it a state the session was never in.
 polls_at_least() {
   i=0
   while [ "$(wc -l < "$work/calls" | tr -d ' ')" -lt "$1" ] && [ ! -f "$work/rc" ] && [ $i -lt 60 ]; do
     sleep 1; i=$((i + 1))
   done
+  [ -f "$work/rc" ] || sleep 1
 }
 finish() { # seconds to wait for wait.sh to exit; prints its exit code, or "running"
   i=0
@@ -75,6 +79,63 @@ reset
 start_wait --timeout 30 "$id"
 rc=$(finish 10)
 check "plain wait returns at once for a done session" '[ "$rc" = 0 ]' "exit $rc"
+
+# A turn that ended while claude agents still reports state "working" (seen after a
+# first turn): the transcript settles it once the session isn't busy.
+reset
+: > "$transcript"
+entry user "do the task"
+entry assistant "Task finished." end_turn
+set_agent working '"idle"'
+start_wait --timeout 20 "$id"
+rc=$(finish 40)
+check "plain wait exits 0 for working/idle once the transcript shows the turn ended" '[ "$rc" = 0 ]' "exit $rc: $(cat "$work/out")"
+check "plain wait prints that turn's reply" 'grep -q "Task finished." "$work/out"' "$(cat "$work/out")"
+
+# The same transcript doesn't end the wait while the session is busy.
+: > "$work/calls"
+set_agent working '"busy"'
+start_wait --timeout 60 "$id"
+polls_at_least 3
+check "plain wait keeps waiting on an ended transcript while the session is busy" '[ ! -f "$work/rc" ]' "exited $(cat "$work/rc" 2>/dev/null) with: $(cat "$work/out")"
+set_agent working '"idle"'
+rc=$(finish 30)
+check "plain wait exits 0 once that session isn't busy" '[ "$rc" = 0 ]' "exit $rc"
+
+# A session that reads idle between tool calls hasn't finished: its latest assistant
+# entry stopped for a tool, not at the end of the turn.
+reset
+: > "$transcript"
+entry user "do the task"
+entry assistant "Running the tests." tool_use
+set_agent working '"idle"'
+start_wait --timeout 60 "$id"
+polls_at_least 3
+check "plain wait keeps waiting when the latest reply stopped for a tool call" '[ ! -f "$work/rc" ]' "exited $(cat "$work/rc" 2>/dev/null) with: $(cat "$work/out")"
+entry user "tool result"
+entry assistant "Tests pass." end_turn
+rc=$(finish 30)
+check "plain wait exits 0 after the turn's last reply" '[ "$rc" = 0 ]' "exit $rc: $(cat "$work/out")"
+check "plain wait prints the turn's last reply" 'grep -q "Tests pass." "$work/out"' "$(cat "$work/out")"
+
+# One idle look at an ended transcript isn't enough: a resumed session can be listed
+# before its new turn starts, with the earlier turn's reply still the latest entry.
+reset
+: > "$transcript"
+entry user "first task"
+entry assistant "Old reply." end_turn
+set_agent working '"idle"'
+start_wait --timeout 60 "$id"
+polls_at_least 1
+entry user "second task"
+set_agent working '"busy"'
+polls_at_least 3
+check "plain wait doesn't settle on one idle poll" '[ ! -f "$work/rc" ]' "exited $(cat "$work/rc" 2>/dev/null) with: $(cat "$work/out")"
+entry assistant "New reply." end_turn
+set_agent working '"idle"'
+rc=$(finish 30)
+check "plain wait exits 0 after the new turn" '[ "$rc" = 0 ]' "exit $rc: $(cat "$work/out")"
+check "plain wait prints the new turn's reply" 'grep -q "New reply." "$work/out"' "$(cat "$work/out")"
 
 # --next-turn ignores the turn that already ended, keeps waiting while the next turn
 # runs, and returns that turn's reply once the session is idle again.

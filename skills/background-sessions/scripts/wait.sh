@@ -3,6 +3,10 @@
 # latest reply, read from the session transcript (claude logs garbles text).
 # Run it as a background command so its exit is the notification.
 #
+# `claude agents` can keep reporting state "working" after a turn has ended. So a
+# working session also counts as finished when its transcript's latest entry closed
+# the turn (stop_reason "end_turn") and `status` isn't busy, on two polls in a row.
+#
 # Usage: sh wait.sh [--timeout SECONDS] [--after-message | --next-turn] ID...
 #   --timeout SECONDS  give up after this long (default 3600)
 #   --after-message    run right after sending each session a follow-up with SendMessage.
@@ -16,7 +20,7 @@
 #                      is first seen; a session is finished when an assistant entry
 #                      written after that is the latest entry and `status` isn't busy.
 #
-# Exits 0 when every session is done, 3 when any ended blocked, failed or stopped,
+# Exits 0 when every session has finished its turn, 3 when any ended blocked, failed or stopped,
 # 4 when an id isn't found, 5 when --after-message found no message from the last
 # 120s in a transcript after 120s of waiting, and 1 on timeout.
 set -eu
@@ -60,6 +64,14 @@ turn_progress() {
       else "working" end' "$1"
 }
 
+# Prints "ended" when the latest user or assistant entry of one transcript is an
+# assistant entry that closed its turn (stop_reason "end_turn"), else "open".
+turn_ended() {
+  jq -Rrs '
+    [split("\n")[] | try fromjson catch empty | select(.type == "user" or .type == "assistant")] | last
+    | if .type == "assistant" and .message.stop_reason == "end_turn" then "ended" else "open" end' "$1"
+}
+
 # Prints the transcript line count recorded for an id with --next-turn, or nothing.
 base_of() {
   printf '%s\n' $bases | awk -F= -v id="$1" '$1 == id { print $2 }'
@@ -68,6 +80,7 @@ bases=""
 
 t0=$(jq -n 'now - 120 | floor')
 unseen=""
+ended_before=""
 elapsed=0
 misses=0
 while :; do
@@ -75,6 +88,7 @@ while :; do
   pending=0
   missing=0
   unseen=""
+  ended_now=""
   for id in "$@"; do
     row=$(printf '%s' "$all" | jq -c --arg id "$id" '.[] | select(.id == $id) | {state, status, sessionId}')
     state=$(printf '%s' "$row" | jq -r '.state // empty')
@@ -117,9 +131,26 @@ while :; do
         pending=1
       fi
     elif [ "$state" = "working" ]; then
-      pending=1
+      # `state` can stay "working" after a turn has ended, so ask the transcript too:
+      # the session is finished when it isn't busy and its turn has ended, on two
+      # polls in a row. One poll could catch a resumed session before its new turn.
+      status=$(printf '%s' "$row" | jq -r '.status // empty')
+      sid=$(printf '%s' "$row" | jq -r '.sessionId')
+      ended=open
+      if [ "$status" != "busy" ]; then
+        for transcript in "$HOME"/.claude/projects/*/"$sid".jsonl; do
+          [ -f "$transcript" ] && ended=$(turn_ended "$transcript")
+        done
+      fi
+      if [ "$ended" = ended ]; then
+        case " $ended_before " in *" $id "*) ;; *) pending=1 ;; esac
+        ended_now="$ended_now $id"
+      else
+        pending=1
+      fi
     fi
   done
+  ended_before=$ended_now
   if [ $missing -eq 1 ]; then
     misses=$((misses + 1))
     if [ $misses -ge 3 ]; then
@@ -153,9 +184,9 @@ for id in "$@"; do
   printf '== %s\n' "$row"
   state=$(printf '%s' "$row" | jq -r '.state')
   case "$state" in
-    done) ;;
-    # After a message, a session that has replied still reports "working".
-    working) [ $((after_message + next_turn)) -eq 1 ] || rc=3 ;;
+    # A session still "working" here was settled by its transcript: every mode keeps
+    # waiting on a working session until the transcript shows its reply.
+    done|working) ;;
     *) rc=3 ;;
   esac
   sid=$(printf '%s' "$row" | jq -r '.sessionId')
