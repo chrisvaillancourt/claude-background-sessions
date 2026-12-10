@@ -85,11 +85,15 @@ A plain `sh <absolute path> …` call matches a prefix rule, so it skips both.
 
 **Why:** the SendMessage tool documents that a session in a different permission mode holds cross-session messages for its user's approval and may let them expire. The send still reports success, so follow-ups and answers can sit unseen. Not reproduced here; taken from the tool's documentation.
 
-## 11. Output stays inside the session's directory, or an added non-repo directory
+## 11. Output goes in the final message, the session's directory or its own scratch folder
 
-**Decision:** the prompt has to name where output goes. It's either inside the session's own directory, or a directory outside any git checkout that's passed with `--add-dir`. Otherwise the result goes in the final message.
+**Decision:** the prompt has to name where output goes: the final message, the session's own directory, or the session's own scratch folder with the paths in the final message. `--add-dir` is only for a directory the user has already trusted, never for the coordinator's scratchpad.
 
 **Why:** background sessions run under the `worktree.bgIsolation` guard. Its default `"worktree"` refuses Edit and Write in a main checkout until the session calls EnterWorktree. An earlier session refused this way in a git checkout passed with `--add-dir` got around it by making its own worktree and pushing from there; the result was fine, but it skipped the guard. Don't route around the guard with shell redirects.
+
+**Changed 2026-12-10 (Claude Code 2.1.339 to 2.1.341):** this entry used to offer a second place, a directory outside any git checkout passed with `--add-dir`, and SKILL.md named the coordinator's scratchpad as the example. That launch is refused:
+- **Seen 2026-12-07 on 2.1.339:** `launch.sh … --add-dir <coordinator's scratchpad folder>` failed with "Added folder not trusted: `<dir>`. Leave out its --add-dir or, if you trust it and everything in its repository or below it, start `claude` there once and accept the trust prompt." The same text is in the 2.1.340 and 2.1.341 binaries. `launch.sh` passes the option through unchanged, so the refusal is Claude Code's.
+- **The session's own scratch folder:** a background session on 2.1.341 has a temp directory named in its system prompt, wrote there with the file-writing tool without a prompt, and was told the folder is cleaned up when the session is deleted.
 
 ## 12. Worktrees: one per code-changing session, fetched fresh, cleaned up only when safe
 
@@ -102,11 +106,13 @@ A plain `sh <absolute path> …` call matches a prefix rule, so it skips both.
 
 ## 13. Untrusted repos: ask the user; don't route around trust
 
-**Decision:** on "Workspace not trusted", stop and ask the user to run `claude` there once and accept trust. Launch from a trusted parent with `--add-dir` only for read-only work, and only with the user's OK.
+**Decision:** on "Workspace not trusted", stop and ask the user to run `claude` there once and accept trust. Don't launch from a trusted parent with `--add-dir <target>` instead.
 
 **Why:** the parent-directory route skips the user's trust decision. It also loses the point of the skill, since the target's settings, rules and memory don't load, and edits there are usually refused anyway. The second review raised this.
 
 **Added 2026-11-10 (Claude Code 2.1.322):** two launches into new worktrees of repos under a trusted parent directory were refused as untrusted, so a parent's trust doesn't reach a repo inside it. After the user accepted the prompt in each repo, the same launch commands ran with the worktrees and prompt files made before the refusal. A check that reads Claude Code's config for trust before any other work was built and dropped: the refusal already costs only the user's one step, and the check would copy an internal lookup that can change between versions.
+
+**Changed 2026-12-10:** this entry used to allow the parent-directory route for read-only work with the user's OK. It's dropped here and in SKILL.md. `claude --bg` now refuses an untrusted added folder (decision 11), and its message covers a folder's repository, so the route is taken to be closed. It wasn't tried with an untrusted repo; see "Not verified".
 
 ## 14. Packaging
 
@@ -148,6 +154,25 @@ A plain `sh <absolute path> …` call matches a prefix rule, so it skips both.
 - `tests/wait-script.sh` runs `wait.sh` against a fake `claude agents` and a fake transcript. It failed on the old script (`unknown option --next-turn`) and passes on the new one.
 - A live Haiku session ran `sleep 60` with `run_in_background` and ended its turn. In this run `claude agents` reported `working`/`busy` until the job's notification arrived and the session replied, then `done`/`idle`. So a plain `run_in_background` command didn't reproduce the reported `done`; that report is from the orchestrator, not reproduced here. `--next-turn`, started after the first reply, returned the second reply.
 
+## 17. Plain `wait.sh` settles a `working` session from its transcript
+
+**Decision:** in plain mode, a session whose `state` is `working` also counts as finished when two polls in a row find both of these:
+- `claude agents` reports `status` as anything but `busy`;
+- the transcript's latest user or assistant entry is an assistant entry with `stop_reason: "end_turn"`.
+
+The wait then exits 0 and prints that reply. The row it prints still says `working`.
+
+**Why:** `state` stayed `working` after a session's first turn, with no message sent to it; decision 9 had seen this only after a message. Plain `wait.sh` waited on `state` alone, so it ran to its 3600-second timeout while the reply sat in the transcript. Each condition has a reason:
+- **`status`:** the check decisions 9 and 16 already use.
+- **`stop_reason: "end_turn"`:** an assistant entry written mid-turn carries `tool_use`, so a session that reads idle between tool calls keeps the wait going. A turn that ends any other way leaves the wait as it was before: it runs to its timeout, and the idle notice (decision 7) is the signal.
+- **Two polls:** a guard for a resumed session listed before its new turn starts, when the earlier turn's reply is still the latest entry.
+
+**Evidence (2026-12-07, Claude Code 2.1.339):**
+- A session's first turn ended about 8 minutes after launch. `wait.sh --timeout 3600`, started at launch, timed out and printed the row `state: "working"`, `status: "idle"`. In that session's transcript every mid-turn assistant entry had `stop_reason: "tool_use"` and the last two had `end_turn`.
+- `tests/wait-script.sh` replays this with a fake `claude agents` and transcript. The case timed out on the old script and passes on the new one. It hasn't been run against a live session.
+
+**`--after-message` and a message read mid-turn (2026-12-08, Claude Code 2.1.339 and 2.1.340):** `wait.sh --after-message` exited 5 for a session that was inside a long tool call when the message was sent, though the message was delivered. A message read mid-turn is recorded in the transcript as a `queued_command` attachment (with `queue-operation` entries), not as a `user` entry, and the script counts only `user` entries. The script is unchanged; troubleshooting says to wait with `--next-turn`.
+
 ## Not verified
 
 These rest on observation elsewhere or on documentation, not on a test in this repo:
@@ -160,3 +185,5 @@ These rest on observation elsewhere or on documentation, not on a test in this r
 - The "permission-root relocation" prompt when a session calls EnterWorktree outside `.claude/worktrees/`.
 - The idle subscription expiring after 12 hours.
 - A session idle on its own background job showing `done`, and the idle notice firing at once for it (decision 16): reported by an orchestrator, 2026-10-30. A plain `run_in_background` command kept the session `busy` instead on 2.1.314.
+- A resumed session being listed as `working` and not `busy` before its new turn reaches the transcript, the case decision 17's two-poll rule guards against.
+- `--add-dir` accepting a folder once the user has trusted it, and refusing an untrusted repo the way it refused an untrusted scratch folder (decisions 11 and 13): both read from the refusal's wording, not from a run.

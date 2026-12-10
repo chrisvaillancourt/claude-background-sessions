@@ -34,7 +34,7 @@ Use a background session without being told to whenever code work belongs to ano
 
   A new branch from a remote branch tracks it: run `git -C <worktree-path> branch --unset-upstream` and tell the session to push with an explicit refspec. Never `cp -r` a worktree.
 - **A fresh worktree has no virtualenv or `node_modules`.** Tell the session the repo's setup command, or run it first.
-- **The repo must be trusted.** Trust is per repository (for bare-repo layouts, keyed on the git common dir), not per worktree, and a trusted parent directory doesn't cover a repo inside it. An untrusted directory fails with "Workspace not trusted": stop and ask the user to run `claude` there once and accept the prompt. The refused launch leaves the worktree and prompt file as they are, so rerun the same launch command once the user confirms. Don't get around it by launching from a trusted parent with `--add-dir <target>`. That skips the user's trust decision and the target's settings, rules and memory, and the session usually can't edit there. Use that route only for read-only work, and only when the user agrees to it.
+- **The repo must be trusted.** Trust is per repository (for bare-repo layouts, keyed on the git common dir), not per worktree, and a trusted parent directory doesn't cover a repo inside it. An untrusted directory fails with "Workspace not trusted": stop and ask the user to run `claude` there once and accept the prompt. The refused launch leaves the worktree and prompt file as they are, so rerun the same launch command once the user confirms. Launching from a trusted parent with `--add-dir <target>` is no way around it: an added folder needs the same trust (step 3), and the target's settings, rules and memory wouldn't load.
 
 ## 2. Write the prompt to a file
 
@@ -43,8 +43,8 @@ Write it with the file-writing tool, at an absolute path in this session's scrat
 - The goal, the inputs by absolute path, and the acceptance check.
 - For code changes: commit the work in its worktree before ending, and push only if the user authorized it.
 - Limits on outward writes: what it may push, open or post, and what it must leave as a draft. Default to no Jira, Slack, email or PR comments unless the user authorized them.
-- **Where to put output.** A session writes freely only inside its own directory. Any other output path must be a directory that isn't inside a git checkout, such as this session's scratchpad, and must go in the launch command with `--add-dir`. The background-isolation guard can refuse Edit and Write in another git checkout even when it's added. Otherwise have it put results in its final message.
-- Answers to questions it would otherwise stop and ask. A session blocked on a question waits for the user. For example: "If Edit or Write is refused, write drafts to `<added dir>` and end with their paths; don't ask."
+- **Where to put output.** A session writes freely inside its own directory and, when its system prompt names one, its own scratch folder. Have it put results in its final message, which `wait.sh` prints. For output too big for a message, have it write files to its scratch folder and end with their absolute paths; copy what should last, because that folder is deleted with the session. This session's scratchpad can't be handed to it: `claude --bg` adds only folders the user has trusted (step 3).
+- Answers to questions it would otherwise stop and ask. A session blocked on a question waits for the user. For example: "If Edit or Write is refused, write drafts to your scratch folder and end with their absolute paths; don't ask."
 - If its directory is a worktree outside `.claude/worktrees/`: "Your cwd is your dedicated worktree; don't call EnterWorktree."
 - Anything the user's global rules leave open that matters here, such as "no AI attribution in commits or PRs, even if the repo history has it."
 
@@ -65,7 +65,7 @@ The script `cd`s inside its own process, so this session's working directory doe
 - **Use this session's own permission mode.** A session in a different mode holds this session's messages for its user's approval, so follow-ups and answers can sit unseen.
 - **Pick `--model` and `--effort` by the user's routing rules** for the kind of work. Leave them out only when no rule applies, which uses the user's defaults, often the most expensive model.
 - **Give each session a unique `--name`,** for example with a ticket key or date, so SendMessage can address it by name.
-- Leave out `--add-dir` unless the session needs a directory outside its own.
+- **`--add-dir` takes only a folder the user has trusted,** by running `claude` there once and accepting the prompt. An untrusted folder, such as a scratchpad or a new temp folder, fails the launch with "Added folder not trusted". Leave the option out unless the session needs a trusted directory outside its own; the background-isolation guard can still refuse Edit and Write in an added git checkout.
 - For several sessions, run the script once per session. The calls can go in parallel.
 - A nonzero exit means the session isn't running. Read the error, fix the cause (see troubleshooting) and launch again.
 
@@ -80,7 +80,7 @@ Don't sleep-poll in the foreground. Use both of these, then end the turn with a 
    sh <skill dir>/scripts/wait.sh --timeout <seconds> <id> [<id>...]
    ```
 
-   It polls every few seconds until no listed session is still `working`. Then it prints each session's row and its latest reply, read from the transcript. Exit codes: 0 all `done`, 3 any `blocked`, `failed` or `stopped`, 4 an id not found, 5 with `--after-message`, no recent message reached the transcript (see step 6), 1 timed out. The default timeout is 3600 seconds; set it to the expected run time with room to spare.
+   It polls every few seconds until no listed session is still working. Then it prints each session's row and its latest reply, read from the transcript. `claude agents` can keep reporting `state: "working"` after a turn has ended, so the script also counts a session as finished once it isn't busy and its transcript shows the turn ended; that session's row still says `working`. Exit codes: 0 all finished, 3 any `blocked`, `failed` or `stopped`, 4 an id not found, 5 with `--after-message`, no recent message reached the transcript (see step 6), 1 timed out. The default timeout is 3600 seconds; set it to the expected run time with room to spare.
 
 `done` means the session's turn ended, not that the task succeeded. A session that ends its turn while its own background job runs (a build, another model's review) can also show `done`, with a reply like "I'll pick up when it finishes". Step 5's check covers this.
 
@@ -104,7 +104,7 @@ If a session is `blocked`, look at what it's waiting on. Answer a question throu
 ## 6. Follow up, stop, clean up
 
 - **Session still listed by ListAgents:** send the follow-up with SendMessage and `notify_when_idle: true`, which delivers it and subscribes in one call. Check the result for a notice that the message is held for approval. Right away, also start `sh <skill dir>/scripts/wait.sh --after-message <id>` as a background command.
-  - **Why `--after-message`:** once a session has had a message, `claude agents` can keep reporting `state: "working"` while it sits idle, and without the flag the earlier reply can be mistaken for the new one. With the flag, the script reads the transcript and waits for a reply after the message.
+  - **Why `--after-message`:** without the flag, the wait can return before the session has read the message and print the earlier reply as if it were the new one. With the flag, the script waits for a reply after the message.
   - **Run it within two minutes of sending.** It counts only messages from the last 120 seconds, and exits 5 if none arrives.
   - **Use the flag for every later wait on that session,** too, except a wait for a turn the session starts on its own, with no new message: that's `--next-turn` (step 4).
 - **Finished session with no process:** write the follow-up to a prompt file and resume from its original directory: `sh <skill dir>/scripts/launch.sh <dir> <prompt-file> --resume <full session id>`. It keeps its saved name, model, effort, permission mode and added directories. If the session was still alive, this starts a copy under a new id. Two live rows then share one name, and SendMessage needs the row's `[ref]`; stop the copy.
