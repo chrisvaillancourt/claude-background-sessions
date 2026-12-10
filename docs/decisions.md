@@ -85,11 +85,15 @@ A plain `sh <absolute path> …` call matches a prefix rule, so it skips both.
 
 **Why:** the SendMessage tool documents that a session in a different permission mode holds cross-session messages for its user's approval and may let them expire. The send still reports success, so follow-ups and answers can sit unseen. Not reproduced here; taken from the tool's documentation.
 
-## 11. Output stays inside the session's directory, or an added non-repo directory
+## 11. Output goes in the final message, the session's directory or its own scratch folder
 
-**Decision:** the prompt has to name where output goes. It's either inside the session's own directory, or a directory outside any git checkout that's passed with `--add-dir`. Otherwise the result goes in the final message.
+**Decision:** the prompt has to name where output goes: the final message, the session's own directory, or the session's own scratch folder with the paths in the final message. `--add-dir` is only for a directory the user has already trusted, never for the coordinator's scratchpad.
 
 **Why:** background sessions run under the `worktree.bgIsolation` guard. Its default `"worktree"` refuses Edit and Write in a main checkout until the session calls EnterWorktree. An earlier session refused this way in a git checkout passed with `--add-dir` got around it by making its own worktree and pushing from there; the result was fine, but it skipped the guard. Don't route around the guard with shell redirects.
+
+**Changed 2026-12-10 (Claude Code 2.1.339 to 2.1.341):** this entry used to offer a second place, a directory outside any git checkout passed with `--add-dir`, and SKILL.md named the coordinator's scratchpad as the example. That launch is refused:
+- **Seen 2026-12-07 on 2.1.339:** `launch.sh … --add-dir <coordinator's scratchpad folder>` failed with "Added folder not trusted: `<dir>`. Leave out its --add-dir or, if you trust it and everything in its repository or below it, start `claude` there once and accept the trust prompt." The same text is in the 2.1.340 and 2.1.341 binaries. `launch.sh` passes the option through unchanged, so the refusal is Claude Code's.
+- **The session's own scratch folder:** a background session on 2.1.341 has a temp directory named in its system prompt, wrote there with the file-writing tool without a prompt, and was told the folder is cleaned up when the session is deleted.
 
 ## 12. Worktrees: one per code-changing session, fetched fresh, cleaned up only when safe
 
@@ -102,11 +106,13 @@ A plain `sh <absolute path> …` call matches a prefix rule, so it skips both.
 
 ## 13. Untrusted repos: ask the user; don't route around trust
 
-**Decision:** on "Workspace not trusted", stop and ask the user to run `claude` there once and accept trust. Launch from a trusted parent with `--add-dir` only for read-only work, and only with the user's OK.
+**Decision:** on "Workspace not trusted", stop and ask the user to run `claude` there once and accept trust. Don't launch from a trusted parent with `--add-dir <target>` instead.
 
 **Why:** the parent-directory route skips the user's trust decision. It also loses the point of the skill, since the target's settings, rules and memory don't load, and edits there are usually refused anyway. The second review raised this.
 
 **Added 2026-11-10 (Claude Code 2.1.322):** two launches into new worktrees of repos under a trusted parent directory were refused as untrusted, so a parent's trust doesn't reach a repo inside it. After the user accepted the prompt in each repo, the same launch commands ran with the worktrees and prompt files made before the refusal. A check that reads Claude Code's config for trust before any other work was built and dropped: the refusal already costs only the user's one step, and the check would copy an internal lookup that can change between versions.
+
+**Changed 2026-12-10:** this entry used to allow the parent-directory route for read-only work with the user's OK. It's dropped here and in SKILL.md. `claude --bg` now refuses an untrusted added folder (decision 11), and its message covers a folder's repository, so the route is taken to be closed. It wasn't tried with an untrusted repo; see "Not verified".
 
 ## 14. Packaging
 
@@ -180,3 +186,4 @@ These rest on observation elsewhere or on documentation, not on a test in this r
 - The idle subscription expiring after 12 hours.
 - A session idle on its own background job showing `done`, and the idle notice firing at once for it (decision 16): reported by an orchestrator, 2026-10-30. A plain `run_in_background` command kept the session `busy` instead on 2.1.314.
 - A resumed session being listed as `working` and not `busy` before its new turn reaches the transcript, the case decision 17's two-poll rule guards against.
+- `--add-dir` accepting a folder once the user has trusted it, and refusing an untrusted repo the way it refused an untrusted scratch folder (decisions 11 and 13): both read from the refusal's wording, not from a run.
