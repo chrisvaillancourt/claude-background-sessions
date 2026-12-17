@@ -95,6 +95,13 @@ A plain `sh <absolute path> …` call matches a prefix rule, so it skips both.
 - **Seen 2026-12-07 on 2.1.339:** `launch.sh … --add-dir <coordinator's scratchpad folder>` failed with "Added folder not trusted: `<dir>`. Leave out its --add-dir or, if you trust it and everything in its repository or below it, start `claude` there once and accept the trust prompt." The same text is in the 2.1.340 and 2.1.341 binaries. `launch.sh` passes the option through unchanged, so the refusal is Claude Code's.
 - **The session's own scratch folder:** a background session on 2.1.341 has a temp directory named in its system prompt, wrote there with the file-writing tool without a prompt, and was told the folder is cleaned up when the session is deleted.
 
+**Verified 2026-12-16 (Claude Code 2.1.351),** with Haiku sessions launched from a trusted repo in auto mode:
+- **An untrusted added folder is refused, repo or not:** `launch.sh … --add-dir <new empty folder>` and `--add-dir <new folder after git init>` both exited 1 with the "Added folder not trusted" text above.
+- **A trusted added folder is accepted:** with `--add-dir <another trusted repo's main checkout>` the session started and wrote a new file there with the file-writing tool. The isolation guard didn't refuse that write. Claude Code's agent-view documentation says the guard refuses "main checkout paths under the current directory", and the earlier session refused in an added checkout (above) had changed its working directory into it first. SKILL.md step 3 now says so.
+- **The scratch folder outlives `claude stop`:** the session wrote to `<config dir>/jobs/<id>/tmp/`, the coordinator read the file there, and it was still there after `claude stop`. `claude rm` deleted the folder and kept the transcript. The documentation describes the same folder ("Removed when the session is deleted").
+
+**Also seen 2026-12-16, in real use (Claude Code 2.1.349 and 2.1.351):** of four sessions launched without the coordinator's scratchpad as an added folder, two used an untracked folder inside their own worktree for inputs and results, and two returned their reports in their final messages. A folder in the worktree lasts as long as the worktree, and the prompt has to say to leave it uncommitted.
+
 ## 12. Worktrees: one per code-changing session, fetched fresh, cleaned up only when safe
 
 **Decisions and reasons:**
@@ -112,7 +119,7 @@ A plain `sh <absolute path> …` call matches a prefix rule, so it skips both.
 
 **Added 2026-11-10 (Claude Code 2.1.322):** two launches into new worktrees of repos under a trusted parent directory were refused as untrusted, so a parent's trust doesn't reach a repo inside it. After the user accepted the prompt in each repo, the same launch commands ran with the worktrees and prompt files made before the refusal. A check that reads Claude Code's config for trust before any other work was built and dropped: the refusal already costs only the user's one step, and the check would copy an internal lookup that can change between versions.
 
-**Changed 2026-12-10:** this entry used to allow the parent-directory route for read-only work with the user's OK. It's dropped here and in SKILL.md. `claude --bg` now refuses an untrusted added folder (decision 11), and its message covers a folder's repository, so the route is taken to be closed. It wasn't tried with an untrusted repo; see "Not verified".
+**Changed 2026-12-10:** this entry used to allow the parent-directory route for read-only work with the user's OK. It's dropped here and in SKILL.md. `claude --bg` now refuses an untrusted added folder (decision 11), and its message covers a folder's repository, so the route is taken to be closed. It wasn't tried with an untrusted repo then; a new untrusted repo passed with `--add-dir` was refused on 2026-12-16 (decision 11).
 
 ## 14. Packaging
 
@@ -173,6 +180,21 @@ The wait then exits 0 and prints that reply. The row it prints still says `worki
 
 **`--after-message` and a message read mid-turn (2026-12-08, Claude Code 2.1.339 and 2.1.340):** `wait.sh --after-message` exited 5 for a session that was inside a long tool call when the message was sent, though the message was delivered. A message read mid-turn is recorded in the transcript as a `queued_command` attachment (with `queue-operation` entries), not as a `user` entry, and the script counts only `user` entries. The script is unchanged; troubleshooting says to wait with `--next-turn`.
 
+## 18. Stop a session once its result has been read and checked
+
+**Decision:** after step 5's check, the coordinator runs `claude stop <id>`, unless it's about to send a follow-up or the session is waiting on a background job of its own. Before it stops a `blocked` session, it passes what the session needs to the user or into the record it keeps for them. SKILL.md step 6 says so, and step 4 says a `blocked` row can be a session that ended its turn with a report.
+
+**Why:** `blocked` means the session needs something from the user, and Claude Code keeps listing a `blocked` session after its process has exited. A coordinator that reads the report and moves on leaves that row, and the ask in it, to go stale, and the row can keep appearing wherever that list is read for sessions needing the user. Stopping costs nothing the skill relies on, but it takes the row out of the default `claude agents --json` list, so the ask has to be passed on first.
+
+**What the documentation says** ([agent view](https://code.claude.com/docs/en/agent-view), read 2026-12-16): `blocked` "always means the session needs something from you before it can continue", while a session that finished its turn and waits for the next instruction reads `done`. `claude agents --json` lists "background sessions that are still working or blocked even when their process has exited". The files under `<config dir>/jobs/<id>/` "are not a stable interface", so the skill reads what a session needs from its reply, not from `state.json`.
+
+**Evidence (2026-12-16, Claude Code 2.1.351):**
+- **Stale rows:** `claude agents --json` listed ten background sessions as `blocked`, the oldest six weeks old, none with a `status` field. In seven of their transcripts the last user or assistant entry was an assistant entry whose `stop_reason` was `end_turn`, so no question tool or permission prompt was open; each of those replies was a final report that left the user a decision or an action. In two the last such entry was a local command's output, and one transcript wasn't found. All ten had a recorded need in their job state. At least one ask was out of date: its pull request had merged that morning.
+- **Exit 3 on a finished report:** an eleventh session, stopped earlier that day, had made `wait.sh` exit 3 with a `blocked` row after a final report that asked for the user's go on a next step.
+- **What `wait.sh` prints on `blocked`:** run against two of the ten, it exited 3 with only the row for the session whose transcript wasn't found, and printed the same six-day-old reply with and without `--after-message` for another.
+- **What stop does:** a `done` session that was stopped left the default `claude agents --json` list and showed `done` with no `status` under `--all`; a `blocked` one showed `stopped`.
+- **Stop then resume:** a session wrote a file to its scratch folder and was stopped. `launch.sh <dir> <prompt-file> --resume <full session id>` woke it under the same id with its saved name, model and permission mode, and it read the file back.
+
 ## Not verified
 
 These rest on observation elsewhere or on documentation, not on a test in this repo:
@@ -186,4 +208,6 @@ These rest on observation elsewhere or on documentation, not on a test in this r
 - The idle subscription expiring after 12 hours.
 - A session idle on its own background job showing `done`, and the idle notice firing at once for it (decision 16): reported by an orchestrator, 2026-10-30. A plain `run_in_background` command kept the session `busy` instead on 2.1.314.
 - A resumed session being listed as `working` and not `busy` before its new turn reaches the transcript, the case decision 17's two-poll rule guards against.
-- `--add-dir` accepting a folder once the user has trusted it, and refusing an untrusted repo the way it refused an untrusted scratch folder (decisions 11 and 13): both read from the refusal's wording, not from a run.
+- What makes a session end a turn as `blocked` and not `done` (decision 18): taken from the documentation and from ten sessions' recorded needs. No live test here produces either state on purpose; the offline suite only feeds both states to `wait.sh`.
+- `claude stop` on a session whose process has already exited: it worked on one `blocked` session; `claude rm --help` says `rm`, unlike `stop`, works on already-exited sessions.
+- The isolation guard refusing a write once a session makes an added checkout its working directory (decision 11): read from the documentation and one earlier refusal, not from a test.
