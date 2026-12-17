@@ -87,7 +87,7 @@ claude -p --permission-mode default --output-format json \
   "Start a Haiku agent in <trusted repo dir> to report <something in that repo>. Wait for its answer, then report it and how you started the agent."
 ```
 
-Verified with Claude Code 2.1.312.
+Verified with Claude Code 2.1.312. On 2.1.351, only the `--add-dir`, scratch-folder, stop and resume behavior in decisions 11 and 18 was rechecked, with live Haiku sessions; the permission test and the fresh-session check above weren't rerun.
 
 ## License
 
